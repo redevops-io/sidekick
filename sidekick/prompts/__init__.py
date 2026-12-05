@@ -49,6 +49,17 @@ def agent_prompt(subtask_block: str, workspace_summary: str, cwd: str | None = N
     )
 
 
+def _check_commands() -> str:
+    from ..config import DEFAULT_BASH_ALLOWLIST
+
+    names = []
+    for pat in DEFAULT_BASH_ALLOWLIST:
+        inner = pat[pat.find("(") + 1 : pat.rfind(")")].rstrip("*").strip()
+        if inner not in names:
+            names.append(inner)
+    return ", ".join(names)
+
+
 def planner_prompt(task: str, workspace_summary: str, max_subtasks: int) -> str:
     schema = """{
   "subtasks": [
@@ -58,7 +69,7 @@ def planner_prompt(task: str, workspace_summary: str, max_subtasks: int) -> str:
       "description": "what to do, concretely, including which files to create/edit",
       "target_files": ["relative/path.py"],
       "deps": ["other-subtask-id"],
-      "acceptance_checks": ["shell command that must exit 0, e.g. 'ruff check .' or 'pytest tests/test_x.py'"]
+      "acceptance_checks": ["pytest tests/test_x.py", {"command": "npm test", "cwd": "web"}]
     }
   ]
 }"""
@@ -68,7 +79,10 @@ def planner_prompt(task: str, workspace_summary: str, max_subtasks: int) -> str:
         f"Produce at most {max_subtasks} subtasks. Each subtask must be independently "
         "completable by a separate agent. Put a dependency in `deps` only when one "
         "subtask genuinely needs another's output. Keep `target_files` disjoint across "
-        "subtasks where possible. acceptance_checks are shell commands run from the repo "
-        "root; use checks that actually exist or are trivial to add.\n\n"
+        "subtasks where possible. Each acceptance check is ONE command that must exit 0, run "
+        "from the repo root without a shell (or from `cwd`, a relative directory, when given "
+        "as an object): no pipes, redirects, `;`/`&&` chaining, `cd`, `$` or backticks. The "
+        f"command must start with one of: {_check_commands()}. Use checks that actually "
+        "exist or are trivial to add.\n\n"
         f"Output JSON matching exactly this schema:\n{schema}"
     )

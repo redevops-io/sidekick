@@ -20,7 +20,7 @@ from . import voice as V
 from .approval import ApprovalPolicy
 from .config import Config
 from .orchestrator import Orchestrator
-from .planner import load_plan, make_plan, save_plan
+from .planner import check_label, load_plan, make_plan, save_plan
 from .repo_context import gather
 
 try:
@@ -78,11 +78,53 @@ def _mk_config(args) -> Config:
         cfg.provider = args.provider
     if getattr(args, "api_base", None):
         cfg.api_base = args.api_base
-    if getattr(args, "api_key", None):
-        cfg.api_key = args.api_key
+    if getattr(args, "api_key_argv", None):
+        # A key on the command line is visible to every local user in the process list and
+        # lands in shell history; refuse it and say what to use instead.
+        raise SystemExit(
+            "sidekick: --api-key is no longer accepted (a key in argv is visible in the process "
+            "list and shell history). Use --api-key-env NAME, --api-key-file PATH (mode 0600), "
+            "SIDEKICK_API_KEY, or the provider's key variable."
+        )
+    if getattr(args, "api_key_env", None):
+        cfg.api_key = _key_from_env(args.api_key_env)
+    if getattr(args, "api_key_file", None):
+        cfg.api_key = _key_from_file(args.api_key_file)
     if getattr(args, "temperature", None) is not None:
         cfg.temperature = args.temperature
     return cfg
+
+
+def _key_from_env(name: str) -> str:
+    import os
+
+    value = os.environ.get(name, "")
+    if not value:
+        raise SystemExit(f"sidekick: --api-key-env {name}: the variable is not set or empty")
+    return value
+
+
+def _key_from_file(path: str) -> str:
+    """Read an API key from a file that only its owner can read (POSIX mode check)."""
+    import os
+    import stat
+
+    p = Path(path).expanduser()
+    try:
+        st = p.stat()
+    except OSError as e:
+        raise SystemExit(f"sidekick: --api-key-file {path}: {e.strerror or e}") from e
+    if not stat.S_ISREG(st.st_mode):
+        raise SystemExit(f"sidekick: --api-key-file {path}: not a regular file")
+    if os.name == "posix" and st.st_mode & 0o077:
+        raise SystemExit(
+            f"sidekick: --api-key-file {path}: readable by group or others "
+            f"(mode {stat.S_IMODE(st.st_mode):04o}); run chmod 600 on it"
+        )
+    value = p.read_text(encoding="utf-8").strip()
+    if not value:
+        raise SystemExit(f"sidekick: --api-key-file {path}: the file is empty")
+    return value
 
 
 def _ensure_endpoint_reachable(cfg) -> None:
@@ -132,7 +174,7 @@ def _confirm_plan(plan) -> bool:
         deps = f" (after {', '.join(s.deps)})" if s.deps else ""
         _print(f"  • [{s.id}]{deps} {s.title}")
         if s.acceptance_checks:
-            _print(f"      checks: {'; '.join(s.acceptance_checks)}")
+            _print(f"      checks: {'; '.join(check_label(c) for c in s.acceptance_checks)}")
     if not sys.stdin.isatty():
         return True
     try:
@@ -507,7 +549,16 @@ def build_parser() -> argparse.ArgumentParser:
                  "Default: local-cpu.",
         )
         sp.add_argument("--api-base", dest="api_base", help="OpenAI-compatible base URL (local servers)")
-        sp.add_argument("--api-key", dest="api_key", help="API key (overrides provider key env)")
+        sp.add_argument(
+            "--api-key-env", dest="api_key_env", metavar="NAME",
+            help="Name of the environment variable holding the API key (overrides the provider key env)",
+        )
+        sp.add_argument(
+            "--api-key-file", dest="api_key_file", metavar="PATH",
+            help="File holding the API key; must be readable only by its owner (chmod 600)",
+        )
+        # Refused with a message: a key value in argv is visible in the process list.
+        sp.add_argument("--api-key", dest="api_key_argv", help=argparse.SUPPRESS)
         sp.add_argument("--temperature", type=float, help="Sampling temperature (default: per provider)")
         sp.add_argument(
             "--vscode", dest="vscode", action="store_true", default=None,

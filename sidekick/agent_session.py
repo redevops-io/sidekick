@@ -8,18 +8,35 @@ accumulates an AgentResult with the speed/accuracy/efficiency signals sidekick o
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import child_env
 from . import events as ev
 from .approval import ApprovalPolicy
 from .config import Config
 
 EventCallback = Callable[[str, ev.Event], None]
+
+# Claude Code children load only the MCP servers sidekick names here (none) and only the
+# project's own settings: the user's MCP servers, plugins, hooks and user-level settings
+# are not loaded. Shared by the sub-agent sessions and the planner.
+STRICT_MCP_CONFIG = '{"mcpServers":{}}'
+ISOLATION_FLAGS = (
+    "--setting-sources",
+    "project",
+    "--strict-mcp-config",
+    "--mcp-config",
+    STRICT_MCP_CONFIG,
+)
+
+
+def claude_child_env(cfg: Config) -> dict[str, str]:
+    """Allowlisted environment for a Claude Code child (see child_env)."""
+    return child_env.child_env(child_env.CLAUDE, extra={"CLAUDE_CODE_EXECPATH": cfg.claude_bin})
 
 
 @dataclass
@@ -84,6 +101,8 @@ def build_command(
         cmd += ["--disallowedTools", " ".join(disallowed)]
     if model:
         cmd += ["--model", model]
+    # Last: --mcp-config takes several values and must not run into a positional argument.
+    cmd += list(ISOLATION_FLAGS)
     return cmd
 
 
@@ -103,8 +122,7 @@ async def run_agent(
     result = AgentResult(name=name, session_id=session_id)
     start = time.monotonic()
 
-    env = dict(os.environ)
-    env["CLAUDE_CODE_EXECPATH"] = cfg.claude_bin
+    env = claude_child_env(cfg)
 
     try:
         proc = await asyncio.create_subprocess_exec(

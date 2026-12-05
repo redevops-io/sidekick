@@ -89,6 +89,11 @@ def _bash_prefixes() -> list[str]:
     return out
 
 
+def allowlist_rules() -> list[bash_exec.Rule]:
+    """argv rules for the auto-approve allowlist (shared by run_bash and acceptance checks)."""
+    return bash_exec.rules_from_prefixes(_bash_prefixes())
+
+
 # --- tool execution (sandboxed to cwd, auto-approved per policy) --------------
 
 def _safe_path(cwd: Path, rel: str) -> Path:
@@ -139,7 +144,7 @@ def _dispatch_tool(name: str, args: dict, cwd: Path, policy: ApprovalPolicy) -> 
             return "error: bash is disabled by the approval policy"
         # Allowlist mode matches argv[0] (and the git subcommand) exactly; bypass drops the
         # allowlist but still runs without a shell. See bash_exec for the parsing rules.
-        rules = None if policy.requires_dangerous_flag else bash_exec.rules_from_prefixes(_bash_prefixes())
+        rules = None if policy.requires_dangerous_flag else allowlist_rules()
         try:
             return clip(
                 bash_exec.run(str(cmd), cwd, rules=rules, timeout=_bash_timeout(), subdir=args.get("cwd")),
