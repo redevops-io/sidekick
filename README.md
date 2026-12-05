@@ -111,9 +111,11 @@ targets a local OpenAI-compatible server and nothing leaves the machine.
 | `ollama` | `ollama_chat/qwen2.5-coder:7b` | — | native Ollama |
 | *(anything else)* | used as a **raw LiteLLM model** | per provider | e.g. `openrouter/anthropic/claude-3.5-sonnet` |
 
-Overrides (win over any preset): `--model` (LiteLLM string), `--api-base`, `--api-key`,
-`--temperature` — or `SIDEKICK_MODEL` / `SIDEKICK_API_BASE` / `SIDEKICK_API_KEY` /
-`SIDEKICK_TEMPERATURE`.
+Overrides (win over any preset): `--model` (LiteLLM string), `--api-base`,
+`--api-key-env NAME` (the variable holding the key), `--api-key-file PATH` (a file readable
+only by its owner), `--temperature` — or `SIDEKICK_MODEL` / `SIDEKICK_API_BASE` /
+`SIDEKICK_API_KEY` / `SIDEKICK_TEMPERATURE`. A key value is never a flag: `--api-key` is
+refused, because argv is visible in the process list and shell history.
 
 ```bash
 sidekick run "add input validation" --yes                 # local-cpu (default, offline)
@@ -158,6 +160,35 @@ serves whatever GGUF is loaded); for vLLM pass the served name with `--model`.
   command without a shell: pipes, redirects, `;`/`&&` chaining and `$`/backtick substitution
   are refused, the command name must match an allowlist entry exactly (no paths), and a
   `cwd` argument replaces `cd dir &&`.
+- Acceptance checks run through the same executor: one command per check, no shell, the
+  same allowlist (any command under `bypass`). A check that needs a subdirectory is written
+  as `{"command": "npm test", "cwd": "web"}`.
+
+## What the child processes receive
+
+Sidekick starts Claude Code sessions (sub-agents and the planner), `run_bash` commands and
+acceptance checks. Each one gets an environment built from a fixed list of names, not
+sidekick's own environment:
+
+| Child | Environment |
+|---|---|
+| Claude Code session, planner | `PATH`, `HOME`, user, shell, locale, time zone, temporary directory, toolchain locations; Claude Code's own `ANTHROPIC_*` / `CLAUDE_*` settings, proxy and CA settings; AWS or Google credentials only when `CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX` is set |
+| `run_bash`, acceptance checks | the base names only: no model provider key, no channel token, no proxy settings |
+
+`SIDEKICK_CHILD_ENV_PASS=NAME1,NAME2` adds named variables to every child, for a build or
+test that needs one. The LiteLLM providers' keys (`SIDEKICK_API_KEY`, `OPENAI_API_KEY`,
+`MOONSHOT_API_KEY`…) stay in the sidekick process, which is the one that calls the provider.
+
+Claude Code children start with `--strict-mcp-config --mcp-config '{"mcpServers":{}}'` and
+`--setting-sources project`: they load no MCP servers, and neither your user-level settings
+nor the plugins and hooks they enable. The repository's own `.claude/settings.json` still
+applies. Your Claude Code login is used as before.
+
+What this does not give: every child runs as your user, with your `HOME`, and can read any
+file you can read (`~/.aws`, `~/.ssh`, shell profiles, the Claude Code credentials). Commands
+a Claude Code session runs inherit the environment that session received, including an
+`ANTHROPIC_API_KEY` if you set one. The allowlist keeps secrets that live only in sidekick's
+environment out of the children; it is not a sandbox.
 
 ## Showing progress in VSCode
 

@@ -8,8 +8,8 @@ loop, with FTS approximated by token-overlap scoring.
 
 Skill security scanning (ported from Hermes 0.17's "Skills Hub overhaul with security
 scanning"): a recalled skill's `approach` is fed back into agent prompts and its
-`acceptance_checks` are executed as shell (`run_checks` uses shell=True), so a poisoned
-skill is a real injection vector. `scan_skill()` flags dangerous shell patterns; `save()`
+`acceptance_checks` may be reused as commands (`run_checks` runs them without a shell, under
+the auto-approve allowlist), so a poisoned skill is a real injection vector. `scan_skill()` flags dangerous shell patterns; `save()`
 refuses unsafe skills by default and `recall()` never surfaces one that fails the scan.
 """
 

@@ -9,20 +9,19 @@ from __future__ import annotations
 
 import asyncio
 import os
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import metrics, vscode
+from . import bash_exec, metrics, vscode
 from .agent_session import AgentResult, run_agent
 from .approval import ApprovalPolicy
 from .config import Config
 from .context_budget import clip
 from .dashboard import Dashboard
-from .llm_session import run_llm_agent
+from .llm_session import allowlist_rules, run_llm_agent
 from .memory import SessionMemory
-from .planner import Plan, Subtask
+from .planner import Check, Plan, Subtask, check_label, check_parts
 from .prompts import AGENT_SYSTEM_PREFIX, agent_prompt
 from .providers import is_claude
 from .repo_context import RepoContext, gather
@@ -95,24 +94,41 @@ def topo_waves(subtasks: list[Subtask]) -> list[list[Subtask]]:
     return waves
 
 
-def run_checks(checks: list[str], cwd: Path, timeout: int = 600) -> tuple[bool, str]:
-    """Run acceptance-check shell commands; return (all_passed, combined_output)."""
+def run_checks(
+    checks: list[Check],
+    cwd: Path,
+    timeout: int = 600,
+    *,
+    policy: ApprovalPolicy | None = None,
+) -> tuple[bool, str]:
+    """Run acceptance checks; return (all_passed, combined_output).
+
+    Each check runs as one command without a shell, through the same executor as
+    `run_bash` (bash_exec): shell syntax is refused, the command name must be on the
+    auto-approve allowlist (any name under the bypass level), a check's `cwd` must stay
+    inside the worktree, and the child gets the allowlisted TOOL environment, so its
+    output, which is fed back to the model on a retry, cannot carry sidekick's keys.
+    A refused check counts as failed and says why.
+    """
     if not checks:
         return True, "(no acceptance checks)"
+    rules = None if (policy is not None and policy.requires_dangerous_flag) else allowlist_rules()
     outputs = []
     ok = True
-    for cmd in checks:
+    for check in checks:
+        command, subdir = check_parts(check)
+        label = check_label(check)
         try:
-            proc = subprocess.run(
-                cmd, cwd=str(cwd), shell=True, capture_output=True, text=True, timeout=timeout
-            )
-            passed = proc.returncode == 0
-            ok = ok and passed
-            tail = clip((proc.stdout + proc.stderr).strip(), 800)
-            outputs.append(f"$ {cmd}\n[exit {proc.returncode}] {'OK' if passed else 'FAIL'}\n{tail}")
-        except (subprocess.SubprocessError, OSError) as e:
+            rc, text = bash_exec.execute(command, cwd, rules=rules, timeout=timeout, subdir=subdir)
+        except bash_exec.CommandRefused as e:
             ok = False
-            outputs.append(f"$ {cmd}\n[error] {e}")
+            outputs.append(f"$ {label}\n[refused] {clip(str(e), 800)}")
+            continue
+        passed = rc == 0
+        ok = ok and passed
+        tail = clip(text.strip(), 800)
+        status = f"[timeout after {timeout}s] FAIL" if rc is None else f"[exit {rc}] {'OK' if passed else 'FAIL'}"
+        outputs.append(f"$ {label}\n{status}\n{tail}")
     return ok, "\n\n".join(outputs)
 
 
@@ -162,7 +178,9 @@ class Orchestrator:
             memory.append_transcript("agent", f"[{subtask.id}] {clip(result.final_text, 300)}")
 
             dashboard.set_status(subtask.id, "checking", "acceptance checks")
-            accepted, check_out = await asyncio.to_thread(run_checks, subtask.acceptance_checks, wt.path)
+            accepted, check_out = await asyncio.to_thread(
+                run_checks, subtask.acceptance_checks, wt.path, policy=self.policy
+            )
             memory.append_transcript(
                 "checks", f"[{subtask.id}] attempt 1 {'PASS' if accepted else 'FAIL'}", clip(check_out, 1200)
             )
@@ -179,7 +197,7 @@ class Orchestrator:
                 )
                 result = await self._backend(subtask.id, retry_prompt, wt.path, dashboard.on_event)
                 accepted, check_out = await asyncio.to_thread(
-                    run_checks, subtask.acceptance_checks, wt.path
+                    run_checks, subtask.acceptance_checks, wt.path, policy=self.policy
                 )
                 memory.append_transcript(
                     "checks",
@@ -362,7 +380,7 @@ class Orchestrator:
 
         # Distill a skill from a fully-successful run (Hermes learning loop).
         if mode == "orchestrated" and report.n_accepted == len(plan.subtasks) and plan.subtasks:
-            checks = sorted({c for s in plan.subtasks for c in s.acceptance_checks})
+            checks = sorted({check_label(c) for s in plan.subtasks for c in s.acceptance_checks})
             try:
                 skills.save(
                     Skill(

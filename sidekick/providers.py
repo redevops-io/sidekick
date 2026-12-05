@@ -7,9 +7,9 @@
     model through **LiteLLM** (`litellm.completion`). A "provider" here is just a preset
     that expands to a LiteLLM model string + optional api_base / api-key env / temperature.
 
-Presets are conveniences; `--model` / `--api-base` / `--api-key` / `--temperature` (or the
-`SIDEKICK_MODEL` / `SIDEKICK_API_BASE` / `SIDEKICK_API_KEY` / `SIDEKICK_TEMPERATURE` env
-vars) override any field. An unknown provider string is treated as a raw LiteLLM model
+Presets are conveniences; `--model` / `--api-base` / `--api-key-env` / `--api-key-file` /
+`--temperature` (or the `SIDEKICK_MODEL` / `SIDEKICK_API_BASE` / `SIDEKICK_API_KEY` /
+`SIDEKICK_TEMPERATURE` env vars) override any field. An unknown provider string is treated as a raw LiteLLM model
 (e.g. `--provider openrouter/anthropic/claude-3.5-sonnet`), so power users aren't boxed in.
 
 Local backends (fully offline, no key): `local-cpu` and `local-metal` point at a local

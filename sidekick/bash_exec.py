@@ -15,11 +15,15 @@ vetted. The command string is split with `shlex` into argv and run with `shell=F
   directory (as the shell did); ``~`` and environment variables are not expanded.
 
 The child gets no stdin, closed file descriptors, its own process group (killed on
-timeout), and its combined output is read back in bounded head/tail windows. The child
-environment is the inherited one, unchanged.
+timeout), and its combined output is read back in bounded head/tail windows. Its
+environment is the allowlisted TOOL environment from `child_env` (no provider keys or
+channel tokens) unless the caller passes another one.
+
+The same executor runs `run_bash` (LiteLLM loop) and the planner-written acceptance checks
+(`orchestrator.run_checks`).
 
 This is a policy check, not isolation: allowlisted interpreters and build tools (python,
-node, uv, make, npm…) still run code as the host user.
+node, uv, make, npm…) still run code as the host user and can read that user's files.
 """
 
 from __future__ import annotations
@@ -31,8 +35,11 @@ import shutil
 import signal
 import subprocess
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import child_env
 
 # Refused anywhere in the command string. With no shell these would be passed through as
 # literal text, but refusing them keeps the model's intent and the executed argv identical,
@@ -235,7 +242,7 @@ def _read_windows(fh, window: int) -> tuple[str, int]:
     return text, size
 
 
-def run(
+def execute(
     command: str,
     cwd: Path,
     *,
@@ -243,8 +250,11 @@ def run(
     timeout: float,
     subdir: str | None = None,
     window: int = OUTPUT_WINDOW_BYTES,
-) -> str:
-    """Vet and run `command`; return '[exit N]\\n<output>'. Raises CommandRefused."""
+    env: Mapping[str, str] | None = None,
+) -> tuple[int | None, str]:
+    """Vet and run `command`; return (exit code, output), exit code None on timeout.
+
+    `env` defaults to the allowlisted TOOL environment. Raises CommandRefused."""
     cwd = Path(cwd).resolve()
     run_dir = cwd
     if subdir not in (None, "", "."):
@@ -258,6 +268,7 @@ def run(
     check_allowed(argv, rules)
     exe = resolve(argv[0], cwd, allow_paths=rules is None)
     args = expand_globs(words[1:], run_dir)
+    child = dict(env) if env is not None else child_env.child_env(child_env.TOOL)
     with tempfile.TemporaryFile() as out:
         try:
             proc = subprocess.Popen(
@@ -269,6 +280,7 @@ def run(
                 stderr=subprocess.STDOUT,
                 close_fds=True,
                 start_new_session=True,
+                env=child,
             )
         except (OSError, ValueError) as e:
             raise CommandRefused(f"cannot start '{argv[0]}': {e}") from e
@@ -281,6 +293,23 @@ def run(
                 proc.kill()
             proc.wait()
             text, _ = _read_windows(out, window)
-            return f"[timeout after {timeout:g}s; process group killed]\n{text}"
+            return None, text
         text, _ = _read_windows(out, window)
+    return rc, text
+
+
+def run(
+    command: str,
+    cwd: Path,
+    *,
+    rules: list[Rule] | None,
+    timeout: float,
+    subdir: str | None = None,
+    window: int = OUTPUT_WINDOW_BYTES,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Vet and run `command`; return '[exit N]\\n<output>'. Raises CommandRefused."""
+    rc, text = execute(command, cwd, rules=rules, timeout=timeout, subdir=subdir, window=window, env=env)
+    if rc is None:
+        return f"[timeout after {timeout:g}s; process group killed]\n{text}"
     return f"[exit {rc}]\n{text}"

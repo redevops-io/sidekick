@@ -13,9 +13,43 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .agent_session import ISOLATION_FLAGS, claude_child_env
 from .config import Config
 from .prompts import PLANNER_SYSTEM, planner_prompt
 from .repo_context import RepoContext
+
+# An acceptance check is a command string run from the worktree root, or
+# {"command": "...", "cwd": "relative/dir"} to run it in a subdirectory. Either way it runs
+# as one command without a shell (see bash_exec).
+Check = str | dict
+
+
+def check_parts(check: Check) -> tuple[str, str | None]:
+    """(command, cwd or None) of an acceptance check."""
+    if isinstance(check, dict):
+        cwd = check.get("cwd")
+        return str(check.get("command", "")), (str(cwd) if cwd not in (None, "", ".") else None)
+    return str(check), None
+
+
+def check_label(check: Check) -> str:
+    """One-line display form: 'cmd' or 'cmd (in dir)'."""
+    command, cwd = check_parts(check)
+    return f"{command} (in {cwd})" if cwd else command
+
+
+def _parse_check(raw) -> Check | None:
+    if isinstance(raw, dict):
+        command = raw.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return None
+        cwd = raw.get("cwd")
+        if cwd in (None, "", "."):
+            return command
+        return {"command": command, "cwd": str(cwd)}
+    if raw is None:
+        return None
+    return str(raw)
 
 
 @dataclass
@@ -25,7 +59,7 @@ class Subtask:
     description: str
     target_files: list[str] = field(default_factory=list)
     deps: list[str] = field(default_factory=list)
-    acceptance_checks: list[str] = field(default_factory=list)
+    acceptance_checks: list[Check] = field(default_factory=list)
     # Background subagent (ported from Hermes 0.17): launched up-front and run
     # asynchronously alongside the foreground dependency waves, then joined + merged last.
     # Default False preserves the wave-barrier scheduling.
@@ -36,7 +70,10 @@ class Subtask:
         if self.target_files:
             parts.append("Target files: " + ", ".join(self.target_files))
         if self.acceptance_checks:
-            parts.append("Acceptance checks (must pass):\n  - " + "\n  - ".join(self.acceptance_checks))
+            parts.append(
+                "Acceptance checks (must pass):\n  - "
+                + "\n  - ".join(check_label(c) for c in self.acceptance_checks)
+            )
         return "\n".join(parts)
 
 
@@ -92,7 +129,9 @@ def _parse_plan(task: str, data: dict) -> Plan:
                 description=str(raw["description"]).strip(),
                 target_files=[str(f) for f in raw.get("target_files", [])],
                 deps=[str(d) for d in raw.get("deps", [])],
-                acceptance_checks=[str(c) for c in raw.get("acceptance_checks", [])],
+                acceptance_checks=[
+                    c for c in (_parse_check(r) for r in raw.get("acceptance_checks", [])) if c is not None
+                ],
                 background=bool(raw.get("background", False)),
             )
         )
@@ -152,9 +191,16 @@ def make_plan(cfg: Config, ctx: RepoContext, task: str, max_subtasks: int = 6) -
     ]
     if cfg.planner_model:
         cmd += ["--model", cfg.planner_model]
+    cmd += list(ISOLATION_FLAGS)
     try:
         proc = subprocess.run(
-            cmd, cwd=str(cfg.repo_root), capture_output=True, text=True, timeout=300
+            cmd,
+            cwd=str(cfg.repo_root),
+            capture_output=True,
+            text=True,
+            timeout=300,
+            stdin=subprocess.DEVNULL,
+            env=claude_child_env(cfg),
         )
     except (subprocess.SubprocessError, OSError):
         return _fallback_plan(task)
