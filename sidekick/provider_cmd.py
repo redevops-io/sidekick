@@ -21,7 +21,7 @@ import sys
 from typing import Any, Callable, Dict, List, Optional
 
 NEEDS_KERNEL = ("`sidekick provider` needs the ReDevOps kernel (agentic-os >= 0.3.43): "
-                "pip install 'agentic-os @ git+https://github.com/redevops-io/agentic-os.git@v0.3.43'")
+                "pip install 'agentic-os @ git+https://github.com/redevops-io/agentic-os.git@v0.7.0'")
 
 
 def _load():
