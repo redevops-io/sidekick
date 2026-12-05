@@ -154,7 +154,10 @@ actually decides CPU vs Apple-Metal vs NVIDIA-CUDA. llama.cpp ignores the model 
 serves whatever GGUF is loaded); for vLLM pass the served name with `--model`.
 
 - Same auto-approval policy everywhere: edits auto-approved; `run_bash` gated to the scoped
-  allowlist (disabled under `edits_no_bash`, unrestricted under `bypass`).
+  allowlist (disabled under `edits_no_bash`, any command under `bypass`). `run_bash` runs one
+  command without a shell: pipes, redirects, `;`/`&&` chaining and `$`/backtick substitution
+  are refused, the command name must match an allowlist entry exactly (no paths), and a
+  `cwd` argument replaces `cd dir &&`.
 
 ## Showing progress in VSCode
 

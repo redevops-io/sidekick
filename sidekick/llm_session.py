@@ -17,10 +17,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import subprocess
 import time
 from pathlib import Path
 
+from . import bash_exec
 from . import events as ev
 from .agent_session import AgentResult
 from .approval import ApprovalPolicy
@@ -51,8 +51,11 @@ def _tool_specs(policy: ApprovalPolicy) -> list[dict]:
     ]
     if policy.can_run_bash:
         specs.append(
-            _fn("run_bash", "Run a shell command in the working directory (build/test/lint/vcs).",
-                {"command": {"type": "string"}}, ["command"])
+            _fn("run_bash",
+                "Run one build/test/lint/vcs command in the working directory. No shell: pipes, "
+                "redirects, `;`/`&&` chaining and `$` substitution are refused; quotes and "
+                "unquoted globs work. Use `cwd` (relative subdirectory) instead of `cd dir &&`.",
+                {"command": {"type": "string"}, "cwd": {"type": "string"}}, ["command"])
         )
     return specs
 
@@ -66,6 +69,15 @@ def _fn(name: str, desc: str, props: dict, required: list[str]) -> dict:
             "parameters": {"type": "object", "properties": props, "required": required},
         },
     }
+
+
+def _bash_timeout() -> float:
+    """Build/install commands (npm ci, turbo build, large test suites) legitimately run for
+    many minutes; cap generously and allow override via SIDEKICK_BASH_TIMEOUT."""
+    try:
+        return max(1.0, float(os.environ.get("SIDEKICK_BASH_TIMEOUT", "1800")))
+    except ValueError:
+        return 1800.0
 
 
 def _bash_prefixes() -> list[str]:
@@ -125,19 +137,16 @@ def _dispatch_tool(name: str, args: dict, cwd: Path, policy: ApprovalPolicy) -> 
         cmd = args.get("command", "")
         if not policy.can_run_bash:
             return "error: bash is disabled by the approval policy"
-        if not policy.requires_dangerous_flag:  # allowlist mode → enforce prefixes
-            if not any(cmd.strip().startswith(pre) for pre in _bash_prefixes()):
-                return f"error: command not on the auto-approve allowlist: {clip(cmd, 80)}"
-        # Build/install commands (npm ci, turbo build, large test suites) legitimately run
-        # for many minutes; cap generously and allow override via SIDEKICK_BASH_TIMEOUT.
-        bash_timeout = int(os.environ.get("SIDEKICK_BASH_TIMEOUT", "1800"))
+        # Allowlist mode matches argv[0] (and the git subcommand) exactly; bypass drops the
+        # allowlist but still runs without a shell. See bash_exec for the parsing rules.
+        rules = None if policy.requires_dangerous_flag else bash_exec.rules_from_prefixes(_bash_prefixes())
         try:
-            proc = subprocess.run(
-                cmd, cwd=str(cwd), shell=True, capture_output=True, text=True, timeout=bash_timeout
+            return clip(
+                bash_exec.run(str(cmd), cwd, rules=rules, timeout=_bash_timeout(), subdir=args.get("cwd")),
+                4000,
             )
-        except (OSError, subprocess.SubprocessError) as e:
-            return f"error running command: {e}"
-        return clip(f"[exit {proc.returncode}]\n{proc.stdout}{proc.stderr}", 4000)
+        except bash_exec.CommandRefused as e:
+            return f"error: {clip(str(e), 1200)}"
     return f"error: unknown tool '{name}'"
 
 
