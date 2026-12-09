@@ -17,13 +17,33 @@ jobs:
       - run: pip install uv
       - run: uv sync --frozen --extra dev
       - run: uv run --frozen pytest --junitxml="$RUNNER_TEMP/sidekick-tests.xml"
-      - name: Report the run to the QA portfolio dashboard
-        # the default branch only (the dashboard shows its state, not every pull request's); failures are reported too; a dashboard
-        # outage never fails the build, and with no token (a fork) nothing is reported
+      - name: Keep the JUnit result for the dashboard report job
+        # this job also runs on pull requests, so it holds no dashboard credential; the report job below does
         if: ${{ always() && github.event_name == 'push' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: qa-junit
+          path: ${{ runner.temp }}/sidekick-tests.xml
+          retention-days: 1
+          if-no-files-found: ignore
+  report-qa:
+    needs: pytest
+    # the default branch only (the dashboard shows its state, not every pull request's); failures are reported too; a dashboard
+    # outage never fails the build, and with no token (a fork) nothing is reported
+    if: ${{ always() && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: qa-dashboard  # QA_DASHBOARD_TOKEN lives here; deployment branch policy: main only
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        continue-on-error: true
+        with:
+          name: qa-junit
+          path: ${{ runner.temp }}/qa-junit
+      - name: Report the run to the QA portfolio dashboard
         uses: redevops-io/agentic-os/.github/actions/report-qa@d458e1fc8a2d8dbe4ec7f71c998b23c9af2e734a  # v0.4.12
         with:
-          junit: ${{ runner.temp }}/sidekick-tests.xml
+          junit: ${{ runner.temp }}/qa-junit/sidekick-tests.xml
           project: sidekick
           suite: unit
           url: ${{ vars.QA_DASHBOARD_URL }}
